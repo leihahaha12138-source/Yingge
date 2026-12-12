@@ -4,11 +4,26 @@ import CryptoKit
 enum Files {
     static let base: URL = {
         if let dir=ProcessInfo.processInfo.environment["FRAMEBOOK_TEST_DIR"] { return URL(fileURLWithPath:dir,isDirectory:true) }
-        return FileManager.default.urls(for:.applicationSupportDirectory, in:.userDomainMask)[0].appendingPathComponent("Framebook", isDirectory:true)
+        return FileManager.default.urls(for:.applicationSupportDirectory, in:.userDomainMask)[0].appendingPathComponent("Framebook2", isDirectory:true)
     }()
     static var state:URL { base.appendingPathComponent("collection.json") }
     static var posters:URL { base.appendingPathComponent("posters",isDirectory:true) }
     static func prepare() throws { try FileManager.default.createDirectory(at:posters, withIntermediateDirectories:true, attributes:[.posixPermissions:0o700]) }
+    static func migrate() throws {
+        let fm=FileManager.default
+        let legacy=base.deletingLastPathComponent().appendingPathComponent("Framebook",isDirectory:true)
+        let file=legacy.appendingPathComponent("collection.json")
+        guard !fm.fileExists(atPath:state.path),fm.fileExists(atPath:file.path),
+            ProcessInfo.processInfo.environment["FRAMEBOOK_TEST_DIR"]==nil || ProcessInfo.processInfo.environment["FRAMEBOOK_MIGRATION_TEST"]=="1" else{return}
+        let raw=try Data(contentsOf:file)
+        let library=try JSONDecoder().decode(Catalog.self,from:raw)
+        let keys=Set(library.films.map(\.image)+Array(library.covers.values))
+        for k in keys where !k.isEmpty {
+            let source=legacy.appendingPathComponent("posters").appendingPathComponent(url(k).lastPathComponent)
+            if fm.fileExists(atPath:source.path) && !fm.fileExists(atPath:url(k).path) {try fm.copyItem(at:source,to:url(k))}
+        }
+        try raw.write(to:state,options:.atomic)
+    }
     static func key(_ s:String) -> String { SHA256.hash(data: Data(s.utf8)).prefix(16).map{String(format:"%02x",$0)}.joined() }
     static func url(_ s:String) -> URL { posters.appendingPathComponent(key(s)+".jpg") }
 }
@@ -75,15 +90,70 @@ struct Film:Codable,Identifiable,Equatable {
         }
     }
 }
+enum Emphasis:String,Codable,CaseIterable {case off="关闭",selected="精选",all="全部五星"}
 enum Theme:String, Codable,CaseIterable {
-    case night="黑底年鉴", paper="纸质日记", blue="影展拼贴"
-    var title:String {switch self {case .night:return "我的观影年鉴";case .paper:return "银幕日记";case .blue:return "CINEMA"}}
-    var bg:String {switch self {case .night:return "171719";case .paper:return "F7F0E2";case .blue:return "101989"}}
-    var base:Int {self == .paper ? 3 : 4}
+    case night="黑底年鉴",paper="纸质日记",blue="影展拼贴"
+    case cinema="银盐胶卷",ticket="首映票根",calendar="观影年历"
+    case cover="银幕封面",neon="午夜霓虹",mosaic="无界满版"
+    var title:String {
+        switch self {
+        case .night:return "我的观影年鉴"
+        case .paper:return "银幕日记"
+        case .blue:return "CINEMA"
+        case .cinema:return "FILM ARCHIVE"
+        case .ticket:return "私人放映"
+        case .calendar:return "观影日历"
+        case .cover:return "银幕之上"
+        case .neon:return "AFTER DARK"
+        case .mosaic:return "看过的电影"
+        }
+    }
+    var bg:String {
+        switch self {
+        case .night:return "171719"
+        case .paper:return "F7F0E2"
+        case .blue:return "101989"
+        case .cinema:return "171614"
+        case .ticket:return "F9E6B7"
+        case .calendar:return "E4EBE1"
+        case .cover:return "21293A"
+        case .neon:return "160F2E"
+        case .mosaic:return "111113"
+        }
+    }
+    var base:Int {switch self {case .paper,.ticket,.cover:return 3;case .mosaic:return 5;default:return 4}}
+    var head:CGFloat {
+        switch self {
+        case .night:return 128
+        case .paper:return 226
+        case .blue:return 252
+        case .cinema:return 154
+        case .ticket:return 228
+        case .calendar:return 276
+        case .cover:return 294
+        case .neon:return 205
+        case .mosaic:return 116
+        }
+    }
+    var foot:CGFloat {self == .ticket ? 100:76}
+    var blurb:String {
+        switch self {
+        case .night:return "细金线与黑底，适合年度总览"
+        case .paper:return "纸色留白，记录日期和星级"
+        case .blue:return "蓝色影展字标，突出最爱"
+        case .cinema:return "胶片齿孔、帧号和琥珀色印记"
+        case .ticket:return "红色票头、票号和撕票线"
+        case .calendar:return "用月份分布回顾这一年的观影节奏"
+        case .cover:return "取首张海报的色彩，做一期电影杂志"
+        case .neon:return "紫色夜幕和发光的霓虹字"
+        case .mosaic:return "去掉留白，整版留给电影"
+        }
+    }
 }
 enum Ordering:String,Codable,CaseIterable {case first="最早标记在前",recent="最近标记在前",stars="我的高分在前",name="按片名排列",manual="手动顺序"}
 struct Design:Codable,Equatable {
     var columns=0, gap=9, padding=28
+    var fit:Bool?
     var header=true, showTitle=false, showDate=false, showStars=false
     var text="", background=""
     var large=Set<String>(),regular=Set<String>(),autoHero=false
@@ -91,6 +161,12 @@ struct Design:Codable,Equatable {
         var s=Design()
         if t == .paper {s.gap=32;s.padding=48;s.showDate=true;s.showStars=true}
         if t == .blue {s.autoHero=true;s.gap=12;s.padding=24}
+        if t == .cinema {s.padding=24;s.gap=18;s.showStars=true}
+        if t == .ticket {s.padding=44;s.gap=22;s.showDate=true;s.showStars=true}
+        if t == .calendar {s.padding=46;s.gap=26;s.showDate=true;s.showTitle=true}
+        if t == .cover {s.padding=40;s.gap=15;s.autoHero=true}
+        if t == .neon {s.padding=40;s.gap=21;s.showStars=true}
+        if t == .mosaic {s.padding=0;s.gap=0;s.header=false}
         return s
     }
     func count(_ t:Theme,_ n:Int)->Int {
@@ -99,6 +175,21 @@ struct Design:Codable,Equatable {
     }
 }
 struct Project:Codable,Equatable {
+    var emphasis:Emphasis?
+    var mode:Emphasis {emphasis ?? (style.autoHero ? .selected:.off)}
+    func featured(_ list:[Film])->Set<String> {
+        let d=style
+        var result=d.large
+        switch mode {
+        case .off:break
+        case .all:result.formUnion(list.filter{$0.stars==5}.map(\.id))
+        case .selected:
+            let stars=list.filter{$0.stars==5 && !d.regular.contains($0.id) && !d.large.contains($0.id)}
+            let count=min(stars.count,max(1,(list.count+10)/13))
+            if count>0 {for ix in 0..<count {result.insert(stars[(ix*stars.count)/count].id)}}
+        }
+        return result
+    }
     var theme=Theme.night,span=Span(),ordering=Ordering.first
     var designs=[String:Design](),hidden=Set<String>(),manual=[String](),minStars=0
     var style:Design {

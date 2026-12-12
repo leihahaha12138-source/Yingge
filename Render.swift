@@ -17,74 +17,72 @@ extension Wall {
         let d=project.style,theme=project.theme,span=project.span
         let bg=NSColor(hex:d.background.isEmpty ? theme.bg : d.background)
         let dark=bg.redComponent*0.25+bg.greenComponent*0.65+bg.blueComponent*0.10<0.54
-        let ink=NSColor(hex:dark ? "FFF9EF":"181715"),accent=NSColor(hex:dark ? (theme == .blue ? "FFF9EE":"EBB96A"):"AE3526")
-        let w=Self.width,p=CGFloat(d.padding),margin=max(p,28),inner=w-margin*2
-        bg.setFill();NSRect(x:0,y:0,width:w,height:height).fill()
-        if d.header {
-            let title=d.text.clean.isEmpty ? theme.title : d.text.clean
-            let year=span.yearText
-            let base=p
-            let tail=height-p-32
-            switch theme {
-            case .night:
-                paintText("\(year)   /   \(title)",margin,base+42,inner-230,48,ink,"Songti SC Bold",spacing:0.12)
-                paintText("FILM  LOG",margin,base+44,inner,23,accent,"Georgia-Bold",align:1,spacing:0.17)
-                accent.withAlphaComponent(0.72).setFill();NSRect(x:margin,y:base+93,width:inner,height:1.6).fill()
-            case .paper:
-                let a=year.count>4 ? inner*0.56:inner*0.46
-                paintText(year,margin,base+74,a,181,ink,"Bodoni 72 Bold",spacing:-0.055)
-                paintText(title,margin+a+28,base+95,inner-a-129,58,ink,"Songti SC Bold",spacing:0.12)
-                accent.setFill();NSBezierPath(ovalIn:NSRect(x:w-margin-68,y:base+55,width:65,height:65)).fill()
-                ink.setFill();NSRect(x:margin,y:base+181,width:inner,height:2.6).fill()
-            case .blue:
-                let yy=year.count==4 ? String(year.suffix(2)) : year
-                let label="\(title) \(yy)"
-                let f=NSFont(name:"HelveticaNeue-CondensedBlack",size:196) ?? .boldSystemFont(ofSize:196)
-                let attrs:[NSAttributedString.Key:Any]=[.font:f,.foregroundColor:ink,.kern:-3]
-                let native=(label as NSString).size(withAttributes:attrs)
-                let gx=NSGraphicsContext.current!.cgContext
-                gx.saveGState();gx.translateBy(x:margin-4,y:base-17)
-                gx.scaleBy(x:(inner+8)/max(1,native.width),y:260/max(1,native.height))
-                (label as NSString).draw(at:.zero,withAttributes:attrs)
-                gx.restoreGState()
-            }
-            let footer="\(span.label)     /     \(count) 部     /     \(String(format:"%02d",index))"
-            let fw=min(inner*0.7,CGFloat(footer.count)*16)
-            accent.withAlphaComponent(0.85).setFill()
-            NSRect(x:margin,y:tail,width:inner-fw-12,height:1.6).fill()
-            paintText(footer,margin+inner-fw,tail,fw,22,accent,"Menlo",align:1,spacing:0.025)
+        let ink=NSColor(hex:dark ? "FFF9EF":"181715")
+        var accent=NSColor(hex:dark ? (theme == .blue ? "FFF9EE":"EBB96A"):"AE3526")
+        switch theme {
+        case .ticket:accent=NSColor(hex:dark ? "CF5035":"AE3526")
+        case .calendar:accent=NSColor(hex:dark ? "CBF3D8":"265442")
+        case .neon:accent=NSColor(hex:dark ? "ABEFE8":"6734AE")
+        case .cover:accent=ink
+        default:break
         }
-        for b in blocks {
-            let r=b.rect
-            if let dirty=dirty,!dirty.intersects(r.insetBy(dx:0,dy:-labelHeight)){continue}
-            let f=b.movie
+        backdrop(bg,ink,covers,dirty:dirty)
+        heading((ink,accent),covers:covers)
+        let ctx=NSGraphicsContext.current!.cgContext
+        for (i,b) in blocks.enumerated() {
+            let r=b.rect,f=b.movie
+            if let dirty=dirty,!dirty.intersects(r.insetBy(dx:-8,dy:-labelHeight-6)){continue}
+            let frame=r
+            let gap=CGFloat(d.gap)
+            if theme == .calendar {
+                let w=min(0.032*unit,max(1,gap/3))
+                box(CGRect(x:r.minX-w,y:r.minY-w,width:r.width+2*w,height:r.height+2*w+labelHeight),NSColor(hex:dark ? "26342F":"FFFCF7"))
+            }
+            if theme == .ticket {
+                let a=max(1,min(5,gap/4))
+                box(r.insetBy(dx:-a,dy:-a),accent)
+            }
+            if theme == .neon {
+                ctx.saveGState()
+                ctx.setShadow(offset:.zero,blur:14,color:NSColor(hex:"BE4CFF").withAlphaComponent(0.7).cgColor)
+                box(r.insetBy(dx:-2,dy:-2),NSColor(hex:i%2==0 ? "CFA2FF":"8EF3E5"),unit*0.054+2)
+                ctx.restoreGState()
+            }
+            ctx.saveGState()
+            if theme == .cinema || theme == .neon {
+                let radius=theme == .cinema ? unit*0.029:unit*0.054
+                NSBezierPath(roundedRect:r,xRadius:radius,yRadius:radius).addClip()
+            }
             if let img=Pictures.shared.load(f,covers) {
-                let source=img.size
-                let scale=max(r.width/source.width,r.height/source.height)
-                let sw=r.width/scale,sh=r.height/scale
-                let sourceRect=CGRect(x:(source.width-sw)/2,y:(source.height-sh)/2,width:sw,height:sh)
-                img.draw(in:r,from:sourceRect,operation:.sourceOver,fraction:1,respectFlipped:true,hints:[.interpolation:NSImageInterpolation.high])
+                if d.fit==true {
+                    box(frame,NSColor.black.withAlphaComponent(0.12))
+                    printPoster(img,in:frame,fit:true)
+                } else {printPoster(img,in:frame)}
             }else{
-                ink.withAlphaComponent(0.10).setFill();r.fill()
+                box(r,ink.withAlphaComponent(0.10))
                 paintText(f.title,r.minX+r.width*0.07,r.midY,r.width*0.86,r.width*0.110,ink,"Songti SC Bold",align:0.5)
                 paintText(f.date,r.minX,r.maxY-r.width*0.18,r.width,r.width*0.065,ink.withAlphaComponent(0.65),"Menlo",align:0.5)
             }
+            ctx.restoreGState()
             var y=r.maxY
+            let metadataInk=theme == .calendar ? accent:ink
             if d.showTitle {
-                paintText(f.title,r.minX,y+unit*0.079,r.width,unit*0.097,ink,"PingFang SC Semibold")
-                y+=unit*0.147
+                paintText(f.title,r.minX,y+unit*0.079,r.width,unit*0.094,metadataInk,"PingFangSC-Semibold")
+                y+=unit*0.143
             }
             if d.showStars || d.showDate {
-                y+=unit*0.069
-                let starWidth=d.showDate ? r.width*0.55:r.width
+                y+=unit*0.071
+                let hasIndex=theme == .cinema && !d.showDate
+                let starWidth=(d.showDate || hasIndex) ? r.width*0.54:r.width
                 if d.showStars {
                     let s=f.stars==0 ? "—" : f.starText+String(repeating:"☆",count:5-max(0,min(5,f.stars)))
-                    paintText(s,r.minX,y,starWidth,unit*0.093,accent,"Arial Unicode MS",spacing:0.02)
+                    paintText(s,r.minX,y,starWidth,unit*0.094,accent,"Arial Unicode MS",spacing:0.02)
                 }
-                if d.showDate {
+                if d.showDate || hasIndex {
                     let date=span.yearText.count==4 ? String(f.date.suffix(5)) : f.date
-                    let dw=d.showStars ? r.width*0.44:r.width
-                    paintText(date.replacingOccurrences(of:"-",with:"."),r.maxX-dw,y,dw,unit*0.079,ink,"Georgia",align:1,spacing:0.04)
+                    let dw=d.showStars ? r.width*0.445:r.width
+                    let str=hasIndex ? String(format:"▶ %03d",offset+i+1) : date.replacingOccurrences(of:"-",with:".")
+                    paintText(str,r.maxX-dw,y,dw,unit*0.082,hasIndex ? accent:metadataInk,theme == .paper ? "Georgia":"Menlo",align:1,spacing:0.02)
                 }
             }
         }
@@ -95,7 +93,7 @@ extension Wall {
     }
     func data(_ covers:[String:String],width:Int,png:Bool)throws->Data {
         let real=exportWidth(width)
-        guard real>=480 else {throw Note("长图太长。请增加列数，或改为 3:4 分页导出。")}
+        guard real>0 && (real>=480 || width<480) else {throw Note("长图太长。请增加列数，或改为 3:4 分页导出。")}
         let scale=CGFloat(real)/Self.width
         let h=Int(ceil(height*scale))
         guard let c=CGContext(data:nil,width:real,height:h,bitsPerComponent:8,bytesPerRow:0,space:CGColorSpace(name:CGColorSpace.sRGB)!,bitmapInfo:CGImageAlphaInfo.noneSkipLast.rawValue) else {throw Note("图片过大，请选择分页导出。")}

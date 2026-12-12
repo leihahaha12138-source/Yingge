@@ -14,13 +14,82 @@ struct Tools: View {
         }.font(.system(size:12))
     }
     var templates:some View {
-        VStack(spacing:12) {
-            HStack{title("海报样式");Spacer()
+        let list=studio.visible
+        return VStack(alignment:.leading,spacing:11){
+            HStack{title(p.theme.rawValue);Spacer()
                 Button("重置本款"){studio.change{$0.style = .preset($0.theme)}}.buttonStyle(.plain).font(.caption).foregroundStyle(.secondary)
             }
-            HStack(spacing:11) {
+            Text(p.theme.blurb).font(.system(size:11.5)).foregroundStyle(.secondary).lineLimit(1)
+            LazyVGrid(columns:Array(repeating:GridItem(.flexible(),spacing:5),count:3),spacing:12){
                 ForEach(Theme.allCases,id:\.self){t in
-                    Button{studio.change{$0.theme=t}}label:{TemplateCard(theme:t,active:p.theme==t)}.buttonStyle(.plain)
+                    Button{studio.chooseTheme(t)}label:{TemplateCard(studio:studio,theme:t,list:list)}.buttonStyle(.plain)
+                }
+            }
+        }
+    }
+    var emphasis:some View{
+        let list=studio.visible
+        let stars=list.filter{$0.stars==5}
+        let ids=p.featured(list)
+        let big=stars.filter{ids.contains($0.id)}.count
+        return VStack(alignment:.leading,spacing:9){
+            HStack{
+                Label("五星放大",systemImage:"star.fill").font(.system(size:12.5,weight:.semibold))
+                Spacer()
+                Text(stars.isEmpty ? "当前没有五星":"\(big) / \(stars.count) 部已放大").font(.system(size:11.5)).foregroundStyle(.secondary)
+            }
+            Picker("",selection:Binding(get:{p.mode},set:{mode in studio.change{$0.emphasis=mode}})){
+                ForEach(Emphasis.allCases,id:\.self){mode in Text(mode.rawValue).tag(mode)}
+            }.labelsHidden().pickerStyle(.segmented).help("精选按片量分散挑选五星。全部五星会随同步更新。关闭后保留手动放大的海报。")
+            HStack{
+                if p.mode == .off{
+                    Text("只保留手动放大的影片")
+                    Spacer()
+                    if !d.large.isEmpty || !d.regular.isEmpty {
+                        Button("清除手动设置"){studio.change{$0.style.large=[];$0.style.regular=[]}}.foregroundStyle(warm)
+                    }
+                }else{
+                    Text(p.mode == .all ? "新增五星也会放大":"随片量分散选取")
+                    Spacer()
+                    if big>0 {Button("固定当前放大"){studio.pin()}.foregroundStyle(warm)
+                        .help("将本款的放大结果保存为手动设置，同时关闭自动放大。新增海报会自动补位。")}
+                }
+            }.buttonStyle(.plain).font(.system(size:11.5)).foregroundStyle(.secondary)
+        }
+    }
+    var filmList:some View {
+        let list=studio.visible.filter{studio.query.isEmpty || $0.title.localizedCaseInsensitiveContains(studio.query)}
+        return VStack(alignment:.leading,spacing:12){
+            filters
+            Button {studio.byColor()} label:{
+                HStack{
+                    LinearGradient(colors:[.red,.orange,.yellow,.green,.blue,.purple],startPoint:.leading,endPoint:.trailing).frame(width:47,height:10).clipShape(Capsule())
+                    Text("按海报主色重新排列")
+                    Spacer()
+                    Image(systemName:"arrow.right")
+                }.padding(.horizontal,11).frame(height:32).background(.black.opacity(0.045),in:RoundedRectangle(cornerRadius:7))
+            }.buttonStyle(.plain).font(.system(size:12)).disabled(list.isEmpty || studio.fetching)
+                .help("只改变当前可见片单的顺序，结果保存为手动顺序。可用 ⌘Z 撤销。")
+            Divider()
+            TextField("搜索当前海报墙，点击定位",text:$studio.query).textFieldStyle(.roundedBorder)
+            if list.isEmpty {Text("没有匹配的影片").font(.caption).foregroundStyle(.secondary)}
+            LazyVStack(spacing:4){
+                ForEach(list){f in
+                    HStack(spacing:8){
+                        Button{studio.focus(f)}label:{
+                            HStack(spacing:10){
+                                if let img=Pictures.shared.load(f,studio.catalog.covers){
+                                    Image(nsImage:img).resizable().scaledToFill().frame(width:34,height:48).clipShape(RoundedRectangle(cornerRadius:3))
+                                }else{Image(systemName:"film").frame(width:34,height:48)}
+                                VStack(alignment:.leading,spacing:5){
+                                    Text(f.title).font(.system(size:12,weight:.medium)).lineLimit(1)
+                                    HStack{Text(f.starText).foregroundStyle(warm);Text(f.date).foregroundStyle(.secondary)}.font(.system(size:10.5))
+                                }
+                                Spacer(minLength:1)
+                            }.contentShape(Rectangle())
+                        }.help("定位到 \(f.title)")
+                        Button{studio.hide(f.id)}label:{Image(systemName:"eye.slash").foregroundStyle(.secondary)}.help("从海报墙隐藏")
+                    }.buttonStyle(.plain).padding(6).background(studio.selection==f.id ? warm.opacity(0.1):.clear,in:RoundedRectangle(cornerRadius:6))
                 }
             }
         }
@@ -31,8 +100,11 @@ struct Tools: View {
                 Button(d.columns==0 ? "自动 · \(columns) 列":"自动列数"){studio.change{$0.style.columns=0}}.buttonStyle(.plain).font(.caption).foregroundStyle(d.columns==0 ? warm:.secondary)
             }
             HStack{
-                Text("每行海报").font(.system(size:12));Spacer()
+                Text(studio.paged ? "目标列数":"每行海报").font(.system(size:12));Spacer()
                 Stepper(value:Binding(get:{columns},set:{v in studio.change("列数"){$0.style.columns=v}}),in:2...12){Text("\(columns) 列").monospacedDigit().font(.system(size:12,weight:.medium))}.fixedSize()
+            }
+            if studio.paged,let w=studio.walls.dropFirst(studio.page).first,w.columns != columns {
+                Text("本页按海报尺寸调整为 \(w.columns) 列").font(.caption).foregroundStyle(.secondary).frame(maxWidth:.infinity,alignment:.leading)
             }
             slider("间距",\.style.gap,0...40)
             slider("边距",\.style.padding,0...80)
@@ -47,7 +119,7 @@ struct Tools: View {
                 }
                 ColorPicker("自选",selection:Binding(get:{Color(nsColor:NSColor(hex:d.background.isEmpty ? p.theme.bg:d.background))},set:{v in studio.change("底色"){$0.style.background=NSColor(v).hex}}),supportsOpacity:false).labelsHidden().controlSize(.small).frame(width:40)
             }
-            Toggle("自动放大部分五星影片",isOn:studio.bind(\.style.autoHero)).font(.system(size:12)).frame(maxWidth:.infinity,alignment:.leading)
+            Toggle("完整显示海报",isOn:Binding(get:{d.fit==true},set:{v in studio.change{$0.style.fit=v}})).help("保留整张图片，比例不同的部分会出现一些留白。").font(.system(size:12)).frame(maxWidth:.infinity,alignment:.leading)
         }
     }
     var labels:some View{
@@ -78,11 +150,22 @@ struct Tools: View {
         }.font(.system(size:12))
     }
     var body:some View{
-        ScrollView{
-            VStack(alignment:.leading,spacing:16){
-                templates;Divider();arrangement;Divider();labels;Divider();filters
-            }.padding(.horizontal,20).padding(.vertical,18)
-        }.frame(width:288).background(porcelain).tint(warm)
+        VStack(spacing:0){
+            Picker("",selection:$studio.inspector){
+                Text("模板").tag(0);Text("排版").tag(1);Text("片单").tag(2)
+            }.labelsHidden().pickerStyle(.segmented).padding(.horizontal,18).frame(height:46)
+            Divider()
+            ScrollView{
+                VStack(alignment:.leading,spacing:15){
+                    if studio.inspector==2 {filmList}
+                    else{
+                        emphasis;Divider()
+                        if studio.inspector==0 {templates}
+                        else {arrangement;Divider();labels;Divider();filters}
+                    }
+                }.padding(.horizontal,18).padding(.vertical,15).frame(maxWidth:.infinity,alignment:.leading)
+            }.id(studio.inspector)
+        }.frame(width:306).background(porcelain).tint(warm)
     }
 }
 struct RangePanel:View {
@@ -141,7 +224,7 @@ struct TopBar:View {
                 fileMenu
                 Button{studio.sync()}label:{Label(studio.catalog.demo ? "登录豆瓣":"同步此时段",systemImage:studio.catalog.demo ? "person.crop.circle":"arrow.triangle.2.circlepath")}
                     .buttonStyle(TopButton(fill:green)).fixedSize()
-                Button{studio.sheet = .export}label:{Label("导出",systemImage:"square.and.arrow.up")}
+                Button{studio.comparing=false;studio.singlePage=false;studio.sheet = .export}label:{Label("导出",systemImage:"square.and.arrow.up")}
                     .buttonStyle(TopButton(fill:ink)).fixedSize().disabled(studio.visible.isEmpty)
             }.padding(.horizontal,20).frame(height:66)
             Divider()

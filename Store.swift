@@ -39,6 +39,12 @@ final class CoverLoader:NSObject,URLSessionTaskDelegate,@unchecked Sendable {
     @Published var searchText=""
     @Published var manageTab=0
     @Published var paged=false
+    @Published var overview=false
+    @Published var comparing=false
+    @Published var inspector=0
+    @Published var singlePage=false
+    @Published var query=""
+    @Published var jump=0
     @Published var zoom=1.0
     @Published var browsing=false
     @Published var status=""
@@ -51,7 +57,7 @@ final class CoverLoader:NSObject,URLSessionTaskDelegate,@unchecked Sendable {
     @Published var png=false
     @Published var undoList=[Project]()
     @Published var redoList=[Project]()
-    enum Sheet:String, Identifiable { case login, export, manage, help;var id:String{rawValue} }
+    enum Sheet:String, Identifiable { case login, export, manage, help, detail;var id:String{rawValue} }
     lazy var site=Douban()
     var loading:Task<Void,Never>?
     var lastEdit=Date.distantPast,lastKind=""
@@ -59,7 +65,55 @@ final class CoverLoader:NSObject,URLSessionTaskDelegate,@unchecked Sendable {
     var project:Project {catalog.project}
     var entries:[Film]{catalog.movies}
     var visible:[Film]{project.visible(entries)}
-    var walls:[Wall]{Wall.layout(visible,project,paged:paged)}
+    private var cache=[String:(Project,[Film],[Wall])]()
+    func layouts(for p:Project,list:[Film],paged:Bool)->[Wall]{
+        let key=p.theme.rawValue+(paged ? "-p":"-long")
+        if let (last,items,walls)=cache[key],p==last,list==items{return walls}
+        let walls=Wall.layout(list,p,paged:paged)
+        cache[key]=(p,list,walls)
+        return walls
+    }
+    var walls:[Wall]{layouts(for:project,list:visible,paged:paged)}
+    var exportingWalls:[Wall]{
+        let all=walls
+        return singlePage && paged && all.indices.contains(page) ? [all[page]]:all
+    }
+    func openPage(_ index:Int){
+        selection=nil;paged=true;page=index;overview=false;zoom=1
+    }
+    func focus(_ f:Film) {
+        selection=f.id;overview=false;comparing=false;normalize();jump+=1
+    }
+    func proof(_ theme:Theme,list:[Film])->Wall{
+        var p=project;p.theme=theme
+        if project.mode == .selected {p.emphasis = .selected}
+        return layouts(for:p,list:list.isEmpty ? Film.examples:list,paged:true)[0]
+    }
+    func chooseTheme(_ theme:Theme){
+        comparing=false
+        change {p in
+            let mode=p.mode
+            p.theme=theme
+            if p.emphasis==nil && mode == .selected {p.emphasis=mode}
+        }
+    }
+    func pin(){
+        let list=visible,ids=project.featured(list)
+        change{$0.style.large.formUnion(ids);$0.emphasis = .off}
+        status="当前放大已固定，新增影片按普通尺寸排入"
+    }
+    func byColor(){
+        let list=visible
+        var colors=[(Int,String,Double)]()
+        for (i,f) in list.enumerated() {colors.append((i,f.id,Palette.sample(f,catalog.covers).order))}
+        colors.sort{a,b in if a.2==b.2 {return a.0<b.0};return a.2<b.2}
+        let sorted=colors.map{$0.1}
+        let shown=Set(sorted)
+        var order=sorted.makeIterator()
+        let ids=project.ordered(entries).map{shown.contains($0.id) ? order.next()! : $0.id}
+        change{$0.manual=ids;$0.ordering = .manual}
+        status="已按海报色彩排列，可继续拖动调整"
+    }
     var missing:[Film] {entries.filter{f in
         if f.isDemo && catalog.covers[f.id]==nil {return false}
         let key=catalog.covers[f.id] ?? f.image
@@ -68,6 +122,7 @@ final class CoverLoader:NSObject,URLSessionTaskDelegate,@unchecked Sendable {
     init(){
         do{
             try Files.prepare()
+            try Files.migrate()
             if FileManager.default.fileExists(atPath:Files.state.path){
                 catalog=try JSONDecoder().decode(Catalog.self,from:Data(contentsOf:Files.state))
             }
@@ -101,6 +156,7 @@ final class CoverLoader:NSObject,URLSessionTaskDelegate,@unchecked Sendable {
     func swap(_ a:String,_ b:String){let list=entries;change{$0.swap(a,b,films:list)};selection=a;normalize()}
     func hide(_ id:String){change{_=$0.hidden.insert(id)}}
     func enlarge(_ b:Block){
+        guard project.mode != .all || b.movie.stars != 5 else{return}
         let id=b.movie.id
         change {p in
             var d=p.style
@@ -202,15 +258,26 @@ final class CoverLoader:NSObject,URLSessionTaskDelegate,@unchecked Sendable {
     func erase(){
         guard storageOK,confirm("清空映格的本机片库？","会删除已同步的片单、排版和本机缓存的海报。豆瓣上的标记和已导出的图片会保留。") else{return}
         loading?.cancel();site.logout();fetching=false
-        do{try FileManager.default.removeItem(at:Files.posters);try Files.prepare();Pictures.shared.clear()
+        do{try FileManager.default.removeItem(at:Files.posters);try Files.prepare();Pictures.shared.clear();cache.removeAll();Palette.saved.removeAll()
             catalog=Catalog();selection=nil;undoList=[];redoList=[];page=0;status="";save()
         }catch{warning=error.localizedDescription}
     }
+    func copyImage(){
+        guard let first=exportingWalls.first else{return}
+        do{
+            let image=try first.data(catalog.covers,width:width,png:true)
+            let clipboard=NSPasteboard.general
+            clipboard.clearContents()
+            guard clipboard.setData(image,forType:.png) else{throw Note("未能复制，请使用存储图片。")}
+            status=paged ? "已复制第 \(first.index) 页":"已复制长图"
+            sheet=nil
+        }catch{sheet=nil;warning=error.localizedDescription}
+    }
     func saveImages(){
-        let targets=walls,covers=catalog.covers,format=png,px=width
+        let targets=exportingWalls,covers=catalog.covers,format=png,px=width
         guard !targets.isEmpty else{return}
         let ext=png ? "png":"jpg"
-        let name="映格-\(project.span.label)-\(project.theme.rawValue)"
+        let name="映格-\(project.span.label)-\(project.theme.rawValue)" + (targets.count==1 && targets[0].pageCount>1 ? "-第\(targets[0].index)页":"")
         var urls=[URL]()
         if targets.count==1{
             let panel=NSSavePanel();panel.nameFieldStringValue=name+"."+ext;panel.allowedContentTypes=png ? [.png]:[.jpeg]
